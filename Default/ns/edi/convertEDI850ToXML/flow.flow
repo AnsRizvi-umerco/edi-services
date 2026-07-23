@@ -1,7 +1,22 @@
+// ============================================================================
+// convertEDI850ToXML  —  a simplified EDI 850 (Purchase Order) -> XML converter
+// ----------------------------------------------------------------------------
+// Uses ONLY built-in services from the WmPublic package (already on your server):
+//   pub.string:tokenize            - splits text on a delimiter
+//   pub.list:appendToDocumentList  - grows a document list
+//   pub.xml:documentToXMLString    - turns a document into an XML string
+//
+// The line `interface edi` MUST match the FOLDER you create the service in.
+// If you use a different folder name, change `edi` to that name.
+// ============================================================================
+
 interface edi
+
 service convertEDI850ToXML (
     input {
-        String ediString;
+        String ediString {
+            required: true;
+        };
     }
     output {
         String xmlDoc;
@@ -20,127 +35,262 @@ service convertEDI850ToXML (
 )
 properties {
     comment: "Simplified EDI 850 to XML converter (learning example).";
-    favorite: false;
-    deprecated: false;
-    visible: private;
-    reuse: private;
     stateless: true;
-    cacheResults: false;
-    cacheExpire: 15;
-    prefetch: false;
-    prefetchActivation: 1;
-    pipelineDebug: None;
-    allowedHttpMethods: [TRACE, HEAD, DELETE, POST, GET, OPTIONS, PUT, PATCH];
-    maxRetryAttempts: 0;
-    retryInterval: 0;
-    enableAuditing: never;
-    logOn: Error only;
-    includePipeline: never;
-    circuitBreakerEnabled: false;
-    failureEvent: Exception only;
-    timeoutPeriod: 60;
-    cancelThreadOnTimeout: false;
-    failureThreshold: 5;
-    failurePeriod: 60;
-    circuitOpenAction: Throw exception;
-    circuitResetPeriod: 300;
-    concurrencyEnabled: false;
-    maxConcurrentRequests: 20;
-    validateInput: false;
-    validateOutput: false;
 }
 {
+    // --- Step 1: split the whole EDI string into segments on the ~ terminator ---
     INVOKE pub.string:tokenize {
-        validateInput: false
-        validateOutput: false
         input {
-            copy `ediString` -> `inString`;
-            set `delim` = "~";
+            mapSource {
+                String ediString;
+            }
+            mapTarget {
+                String inString;
+                String delim;
+            }
+            copy ediString -> inString;
+            set delim = "~";
         }
         output {
+            mapSource {
+                String[] valueList;
+            }
             mapTarget {
                 String[] segments;
             }
-            copy `valueList` -> `segments`;
+            copy valueList -> segments;
         }
     }
+
+    // --- Step 2: walk each segment, pull out the fields we care about ---
     LOOP {
         inputArray: "/segments"
-        maxThreads: "1"
-        parallelErrorHandling: "reportError"
+
+        // 2a. split the current segment into its elements on the * separator
         INVOKE pub.string:tokenize {
-            validateInput: false
-            validateOutput: false
             input {
-                copy `segments` -> `inString`;
-                set `delim` = "*";
+                mapSource {
+                    String segments;          // inside a LOOP the current item is a scalar
+                }
+                mapTarget {
+                    String inString;
+                    String delim;
+                }
+                copy segments -> inString;
+                set delim = "*";
             }
             output {
+                mapSource {
+                    String[] valueList;
+                }
                 mapTarget {
                     String[] elements;
                 }
-                copy `valueList` -> `elements`;
+                copy valueList -> elements;
             }
         }
+
+        // 2b. the first element is the segment id (BEG, PO1, ST, SE, ...)
         MAP {
-            copy `elements[0]` -> `segmentId`;
+            mapTarget {
+                String segmentId;
+            }
+            copy elements[0] -> segmentId;
         }
+
+        // 2c. route on the segment id
         BRANCH {
             switch: "/segmentId"
+
+            // BEG = Beginning Segment for Purchase Order (header)
+            //   BEG*00*NE*PO987654*20260722
+            //   elements:  [3] = PO number   [4] = PO date
             SEQUENCE {
                 label: "BEG"
                 MAP {
-                    copy `elements[3]` -> `poNumber`;
-                    copy `elements[4]` -> `poDate`;
+                    mapTarget {
+                        String poNumber;
+                        String poDate;
+                    }
+                    copy elements[3] -> poNumber;
+                    copy elements[4] -> poDate;
                 }
             }
+
+            // PO1 = Baseline Item Data (one line item per PO1 segment)
+            //   PO1*1*100*EA*2.50*BP*WIDGET-A
+            //   [1]=line  [2]=qty  [3]=uom  [4]=price  [6]=product id
             SEQUENCE {
                 label: "PO1"
                 MAP {
-                    copy `elements[1]` -> `currentItem`/`lineNumber`;
-                    copy `elements[2]` -> `currentItem`/`quantity`;
-                    copy `elements[3]` -> `currentItem`/`uom`;
-                    copy `elements[4]` -> `currentItem`/`price`;
-                    copy `elements[6]` -> `currentItem`/`productId`;
+                    mapTarget {
+                        record currentItem {
+                            String lineNumber;
+                            String quantity;
+                            String uom;
+                            String price;
+                            String productId;
+                        };
+                    }
+                    copy elements[1] -> currentItem/lineNumber;
+                    copy elements[2] -> currentItem/quantity;
+                    copy elements[3] -> currentItem/uom;
+                    copy elements[4] -> currentItem/price;
+                    copy elements[6] -> currentItem/productId;
                 }
+                // append currentItem onto the running lineItems list
                 INVOKE pub.list:appendToDocumentList {
-                    validateInput: false
-                    validateOutput: false
                     input {
-                        copy `currentItem` -> `fromItem`;
+                        mapSource {
+                            recordList lineItems {
+                                String lineNumber;
+                                String quantity;
+                                String uom;
+                                String price;
+                                String productId;
+                            };
+                            record currentItem {
+                                String lineNumber;
+                                String quantity;
+                                String uom;
+                                String price;
+                                String productId;
+                            };
+                        }
+                        mapTarget {
+                            recordList toList {
+                                String lineNumber;
+                                String quantity;
+                                String uom;
+                                String price;
+                                String productId;
+                            };
+                            record fromItem {
+                                String lineNumber;
+                                String quantity;
+                                String uom;
+                                String price;
+                                String productId;
+                            };
+                        }
+                        copy lineItems   -> toList;
+                        copy currentItem -> fromItem;
+                    }
+                    output {
+                        mapSource {
+                            recordList toList {
+                                String lineNumber;
+                                String quantity;
+                                String uom;
+                                String price;
+                                String productId;
+                            };
+                        }
+                        mapTarget {
+                            recordList lineItems {
+                                String lineNumber;
+                                String quantity;
+                                String uom;
+                                String price;
+                                String productId;
+                            };
+                        }
+                        copy toList -> lineItems;
                     }
                 }
                 MAP {
-                    drop `currentItem`;
+                    drop currentItem;
                 }
             }
+
+            // everything else (ST, REF, N1, CTT, SE...) simply doesn't match and is skipped
         }
+
+        // 2d. per-iteration cleanup
         MAP {
-            drop `elements`;
-            drop `segmentId`;
+            drop elements;
+            drop segmentId;
         }
     }
+
+    // --- Step 3: assemble the purchaseOrder document ---
     MAP {
-        copy `poNumber` -> `purchaseOrder`/`poNumber`;
-        copy `poDate` -> `purchaseOrder`/`poDate`;
+        mapSource {
+            String poNumber;
+            String poDate;
+            recordList lineItems {
+                String lineNumber;
+                String quantity;
+                String uom;
+                String price;
+                String productId;
+            };
+        }
+        mapTarget {
+            record purchaseOrder {
+                String poNumber;
+                String poDate;
+                recordList lineItems {
+                    String lineNumber;
+                    String quantity;
+                    String uom;
+                    String price;
+                    String productId;
+                };
+            };
+        }
+        copy poNumber  -> purchaseOrder/poNumber;
+        copy poDate    -> purchaseOrder/poDate;
+        copy lineItems -> purchaseOrder/lineItems;
     }
+
+    // --- Step 4: convert the document to an XML string ---
     INVOKE pub.xml:documentToXMLString {
-        validateInput: false
-        validateOutput: false
         input {
-            copy `purchaseOrder` -> `document`;
+            mapSource {
+                record purchaseOrder {
+                    String poNumber;
+                    String poDate;
+                    recordList lineItems {
+                        String lineNumber;
+                        String quantity;
+                        String uom;
+                        String price;
+                        String productId;
+                    };
+                }
+            }
+            mapTarget {
+                record `document` {
+                    String poNumber;
+                    String poDate;
+                    recordList lineItems {
+                        String lineNumber;
+                        String quantity;
+                        String uom;
+                        String price;
+                        String productId;
+                    };
+                }
+            }
+            copy purchaseOrder -> `document`;
         }
         output {
+            mapSource {
+                String xmldata;
+            }
             mapTarget {
                 String xmlDoc;
             }
-            copy `xmldata` -> `xmlDoc`;
+            copy xmldata -> xmlDoc;
         }
     }
+
+    // --- Step 5: tidy the pipeline so only xml + purchaseOrder remain ---
     MAP {
-        drop `segments`;
-        drop `poNumber`;
-        drop `poDate`;
-        drop `lineItems`;
+        drop segments;
+        drop poNumber;
+        drop poDate;
+        drop lineItems;
     }
 }
