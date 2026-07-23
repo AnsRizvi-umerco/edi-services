@@ -1,0 +1,26 @@
+interface edi
+service upperCaseString (
+    input {
+        String text;
+    }
+    output {
+        String result;
+    }
+)
+properties {
+    comment: "Converts the input text to uppercase using pub.string:toUpper.";
+    stateless: true;
+}
+{
+    INVOKE pub.string:toUpper {
+        input {
+            copy `text` -> `inString`;
+        }
+        output {
+            mapTarget {
+                String result;
+            }
+            copy `value` -> `result`;
+        }
+    }
+}
