@@ -1,0 +1,146 @@
+interface edi
+service convertEDI850ToXML (
+    input {
+        String ediString;
+    }
+    output {
+        String xmlDoc;
+        record purchaseOrder {
+            String poNumber;
+            String poDate;
+            recordList lineItems {
+                String lineNumber;
+                String quantity;
+                String uom;
+                String price;
+                String productId;
+            };
+        };
+    }
+)
+properties {
+    comment: "Simplified EDI 850 to XML converter (learning example).";
+    favorite: false;
+    deprecated: false;
+    visible: private;
+    reuse: private;
+    stateless: true;
+    cacheResults: false;
+    cacheExpire: 15;
+    prefetch: false;
+    prefetchActivation: 1;
+    pipelineDebug: None;
+    allowedHttpMethods: [TRACE, HEAD, DELETE, POST, GET, OPTIONS, PUT, PATCH];
+    maxRetryAttempts: 0;
+    retryInterval: 0;
+    enableAuditing: never;
+    logOn: Error only;
+    includePipeline: never;
+    circuitBreakerEnabled: false;
+    failureEvent: Exception only;
+    timeoutPeriod: 60;
+    cancelThreadOnTimeout: false;
+    failureThreshold: 5;
+    failurePeriod: 60;
+    circuitOpenAction: Throw exception;
+    circuitResetPeriod: 300;
+    concurrencyEnabled: false;
+    maxConcurrentRequests: 20;
+    validateInput: false;
+    validateOutput: false;
+}
+{
+    INVOKE pub.string:tokenize {
+        validateInput: false
+        validateOutput: false
+        input {
+            copy `ediString` -> `inString`;
+            set `delim` = "~";
+        }
+        output {
+            mapTarget {
+                String[] segments;
+            }
+            copy `valueList` -> `segments`;
+        }
+    }
+    LOOP {
+        inputArray: "/segments"
+        maxThreads: "1"
+        parallelErrorHandling: "reportError"
+        INVOKE pub.string:tokenize {
+            validateInput: false
+            validateOutput: false
+            input {
+                copy `segments` -> `inString`;
+                set `delim` = "*";
+            }
+            output {
+                mapTarget {
+                    String[] elements;
+                }
+                copy `valueList` -> `elements`;
+            }
+        }
+        MAP {
+            copy `elements[0]` -> `segmentId`;
+        }
+        BRANCH {
+            switch: "/segmentId"
+            SEQUENCE {
+                label: "BEG"
+                MAP {
+                    copy `elements[3]` -> `poNumber`;
+                    copy `elements[4]` -> `poDate`;
+                }
+            }
+            SEQUENCE {
+                label: "PO1"
+                MAP {
+                    copy `elements[1]` -> `currentItem`/`lineNumber`;
+                    copy `elements[2]` -> `currentItem`/`quantity`;
+                    copy `elements[3]` -> `currentItem`/`uom`;
+                    copy `elements[4]` -> `currentItem`/`price`;
+                    copy `elements[6]` -> `currentItem`/`productId`;
+                }
+                INVOKE pub.list:appendToDocumentList {
+                    validateInput: false
+                    validateOutput: false
+                    input {
+                        copy `currentItem` -> `fromItem`;
+                    }
+                }
+                MAP {
+                    drop `currentItem`;
+                }
+            }
+        }
+        MAP {
+            drop `elements`;
+            drop `segmentId`;
+        }
+    }
+    MAP {
+        copy `poNumber` -> `purchaseOrder`/`poNumber`;
+        copy `poDate` -> `purchaseOrder`/`poDate`;
+    }
+    INVOKE pub.xml:documentToXMLString {
+        validateInput: false
+        validateOutput: false
+        input {
+            copy `purchaseOrder` -> `document`;
+        }
+        output {
+            mapTarget {
+                String xmlDoc;
+            }
+            copy `xmldata` -> `xmlDoc`;
+        }
+    }
+    MAP {
+        drop `segments`;
+        drop `poNumber`;
+        drop `poDate`;
+        drop `lineItems`;
+    }
+}
